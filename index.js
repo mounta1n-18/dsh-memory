@@ -3187,6 +3187,27 @@ function isPluginMessage(msg) {
 }
 
 /** 找到最后一条「真正的用户消息」，返回 { index, text }；插件注入的行要跳过。 */
+// DSH 往会话里塞的提醒（运行时上下文、技能目录、时间、CU 闸门、AGENTS.md…）也是 user 角色，
+// 但它们不是人说的话：拿它们去检索只会超时或捞回一堆无关条目（2026-12-02 实测连续三次 1.2s 超时）。
+const BOILERPLATE_SOURCES = new Set([
+  'runtime-context',
+  'skill-catalog',
+  'time-context',
+  'agent-instructions',
+  'system-prompt',
+  'plugin:dsh-memory',
+]);
+
+function isBoilerplateText(text, msg) {
+  const kind = (msg && msg.source && msg.source.kind) || '';
+  if (BOILERPLATE_SOURCES.has(kind)) return true;
+  const head = String(text || '').trimStart().slice(0, 60);
+  if (head.startsWith('<system-reminder>') || head.startsWith('<available_skills>')) return true;
+  if (head.startsWith('【cu 闸门】')) return true;
+  if (head.startsWith('Time sampled while preparing turn')) return true;
+  return false;
+}
+
 function lastUserTurn(messages) {
   if (!Array.isArray(messages)) return { index: -1, text: '' };
   for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -3198,7 +3219,9 @@ function lastUserTurn(messages) {
       .map((b) => b.text)
       .join('\n')
       .trim();
-    if (text) return { index: i, text };
+    if (!text) continue;
+    if (isBoilerplateText(text, msg)) continue;
+    return { index: i, text };
   }
   return { index: -1, text: '' };
 }
@@ -3302,7 +3325,9 @@ async function autoRecallListener(_payload, next) {
     const t0 = Date.now();
     // 超时就是超时：这一轮直接当没有，晚到的结果不缓存、不排队、不带进下一轮。
     // 加 catch 是为了不让晚到的 rejection 变成 unhandledRejection（日志里会报噪音）。
-    const task = recallForPrompt(prompt).catch((err) => {
+    // 查询太长会让 embedding 慢到超时，而且长句里的噪声还会稀释相似度：截到 400 字足够表达意图。
+    const queryText = prompt.length > 400 ? prompt.slice(0, 400) : prompt;
+    const task = recallForPrompt(queryText).catch((err) => {
       logPluginError('auto-recall', err);
       return null;
     });

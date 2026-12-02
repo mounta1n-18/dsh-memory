@@ -367,7 +367,8 @@ memory_search {"query":"插件改了不生效","k":5}
 - 宿主 `POST /dsh-memory/keyword` 改成写摘要：走 `assertSummary`（≤40 字、不许再带分类前缀），旧的 `关键词` 传参仍收，带前缀的会先把分类拆到第 8 列再存摘要。
 - 会话页「记忆」页签的读/写/改检测没动（仍是 `tools/pre-execute` + `post-execute` 记录），自检 `[10]` 段覆盖「读的记录带摘要」「写的记录带字数」「详情能取到正文」。
 - **停用的条目检索不到**：`hybridSearch()` 在打分前就按索引里的启用位过滤，停用等于真停用（以前停用只是不进大纲，检索还能翻出来）。
-- 自检 457 项。
+- **只拿人说的话去检索**：DSH 的 `runtime-context` / `skill-catalog` / `time-context` / `agent-instructions` 也是 `role=user`，最后一条往往就是它们。以前取「最后一条 user 消息」等于拿技能目录去算 embedding——又长又无关，实测连续三次 1200ms 超时、一条都注入不了（2026-12-02，session-5d0447af）。现在按 `source.kind` 与 `<system-reminder>` / `【cu 闸门】` / `Time sampled…` 前缀跳过，查询再截到 400 字。
+- 自检 460 项。
 
 下一步才是把现有 41 条摘要重写一遍（一次性换血），等这一步核验通过再动。
 

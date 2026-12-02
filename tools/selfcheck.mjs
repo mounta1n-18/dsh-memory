@@ -1632,6 +1632,30 @@ console.log('\n[25] 2.0 自动召回（阶段四）');
     { role: 'user', content: [{ type: 'text', text: '插件改了不生效怎么办' }] },
   ];
   eq('取到最后一条用户消息', T.lastUserText(messages), '插件改了不生效怎么办');
+
+  // 2026-12-02 实测事故：DSH 的提醒也是 user 角色，最后一条往往是技能目录/运行时上下文，
+  // 拿它去检索 → 连续三次 1.2s 超时、一条都注入不了。
+  const withReminder = [
+    { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '这段请求该召回什么?' }] },
+    { role: 'user', source: { kind: 'agent-instructions' }, content: [{ type: 'text', text: '<system-reminder> 全局指令…' }] },
+    { role: 'user', source: { kind: 'runtime-context' }, content: [{ type: 'text', text: '## MCP servers (lazy)' }] },
+    { role: 'user', source: { kind: 'skill-catalog' }, content: [{ type: 'text', text: '<available_skills> …' }] },
+    { role: 'user', source: { kind: 'time-context' }, content: [{ type: 'text', text: 'Time sampled while preparing turn 1, step 1: …' }] },
+  ];
+  eq('提醒不是人说的话，不拿它检索', T.lastUserText(withReminder), '这段请求该召回什么?');
+  eq(
+    '没有 source 时就退回「不像样板文本」的那条',
+    T.lastUserText([
+      { role: 'user', content: [{ type: 'text', text: '<system-reminder> 技能目录' }] },
+      { role: 'user', content: [{ type: 'text', text: '真正的提问' }] },
+    ]),
+    '真正的提问',
+  );
+  eq(
+    '整段都是提醒就没有可检索的话',
+    T.lastUserText([{ role: 'user', source: { kind: 'skill-catalog' }, content: [{ type: 'text', text: '<available_skills>' }] }]),
+    '',
+  );
   eq('没有用户消息就空', T.lastUserText([{ role: 'assistant', content: [] }]), '');
 
   const block = T.recallBlock([
