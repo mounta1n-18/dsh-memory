@@ -1738,6 +1738,29 @@ console.log('\n[25] 2.0 自动召回（阶段四）');
   eq('没有语义分时看字面分（bm25 12）', await gate([{ name: 'a', summary: 's', ranks: [1, 2], cos: 0, bm25: 12 }]), 1);
   eq('字面分也不够还是闭嘴（bm25 3）', await gate([{ name: 'a', summary: 's', ranks: [1, 1], cos: 0, bm25: 3 }]), 0);
 
+  // 教训保底席位：RRF 只看得名次，通用说明书靠字面分就能把真正相关的教训挤掉。
+  const seat = async (results) => {
+    T.resetRecall();
+    T.setRecallImpl(async () => ({ results }));
+    const got = await T.recallForPrompt('插件往会话里注入消息要注意什么');
+    return { names: (got.diag && got.diag.names) || [], count: got.count, seatName: got.diag && got.diag.lessonSeat };
+  };
+  const crowd = [
+    { name: 'pl-mem', summary: '记忆插件怎么用', cos: 0.62, bm25: 27, ranks: [1, 1] },
+    { name: 'pl-ctx', summary: '上下文用量怎么看', cos: 0.55, bm25: 29, ranks: [2, 2] },
+    { name: 'pl-btw', summary: '旁路问答怎么开', cos: 0.52, bm25: 9, ranks: [3, 3] },
+    { name: 'noahs-ark', summary: '删目录之前先看护栏', cos: 0.6, bm25: 0, ranks: [4, null] },
+  ];
+  const withSeat = await seat(crowd);
+  ok('教训够强时挤进一个位置', withSeat.names.includes('noahs-ark'), JSON.stringify(withSeat.names));
+  eq('总数仍是 3 条（不多吐）', withSeat.names.length, 3);
+  eq('顶掉的是最后一名', withSeat.names[withSeat.names.length - 1], 'noahs-ark');
+  eq('日志里标明这块是保底席位', withSeat.seatName, 'noahs-ark');
+  const weakLesson = await seat(crowd.map((r) => (r.name === 'noahs-ark' ? { ...r, cos: 0.5 } : r)));
+  ok('教训不够强就不硬塞', !weakLesson.names.includes('noahs-ark'), JSON.stringify(weakLesson.names));
+  const already = await seat([{ name: 'noahs-ark', summary: '护栏', cos: 0.66, bm25: 0, ranks: [1, 1] }, ...crowd.slice(0, 2)]);
+  ok('本来就有教训就不动它', already.names.includes('noahs-ark') && already.names.length === 3, JSON.stringify(already.names));
+
   T.setRecallImpl(null);
   T.resetRecall();
 }

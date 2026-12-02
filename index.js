@@ -3162,6 +3162,10 @@ function revealFile(file) {
 const RECALL_TIMEOUT_MS = 1200;
 const RECALL_K = 3;
 const RECALL_MIN_COS = 0.5;
+// 教训保底席位：RRF 只看得名次，通用说明书靠字面分就能把真正相关的教训挤掉
+// （实测 `dsh-session-422-missing-role` cos 0.597 / bm25 0 输给 cos 0.547 / bm25 29 的 pl-ctx）。
+// 所以只要有一条教训的余弦够强，就保证它占住一个位置。
+const LESSON_MIN_COS = 0.55;
 const RECALL_MIN_BM25 = 8;
 const RECALL_MARK = '【记忆召回·自动】';
 let recallImpl = null; // 自检注入用；生产走 hybridSearch
@@ -3279,7 +3283,8 @@ function logRecall(entry) {
 
 async function recallForPrompt(prompt) {
   const run = recallImpl || hybridSearch;
-  const out = await run(prompt, { k: RECALL_K, mode: 'auto' });
+  // 多取几条候选，给「教训保底席位」留出可替换的位子；真正注入的仍只取前 RECALL_K 条。
+  const out = await run(prompt, { k: RECALL_K + 3, mode: 'auto' });
   const results = (out && out.results) || [];
   const none = (reason) => ({ block: '', count: 0, diag: { reason } });
   if (!results.length) return none('no-results');
@@ -3296,11 +3301,42 @@ async function recallForPrompt(prompt) {
   }
   const kept = results.filter((r) => (vectorUsed ? Number(r.cos || 0) >= RECALL_MIN_COS - 0.05 : Number(r.bm25 || 0) >= RECALL_MIN_BM25 / 2));
   if (!kept.length) return none('below-gate-neighbours');
+  const picked = withLessonSeat(kept, results);
   return {
-    block: recallBlock(kept),
-    count: kept.length,
-    diag: { reason: 'injected', cos, bm25, vectorUsed, names: kept.map((r) => r.name) },
+    block: recallBlock(picked.rows),
+    count: picked.rows.length,
+    diag: { reason: 'injected', cos, bm25, vectorUsed, names: picked.rows.map((r) => r.name), ...(picked.seat ? { lessonSeat: picked.seat } : {}) },
   };
+}
+
+/** 一条结果是不是「教训」——按索引的分类列判断，旧行退回关键词首段。 */
+function isLessonResult(name, lessons) {
+  return lessons.has(String(name || ''));
+}
+
+function lessonNames() {
+  const set = new Set();
+  for (const e of readEntries()) {
+    if (e.category === '教训' || /^教训\//.test(e.keywords || '')) set.add(stemOf(e.file));
+  }
+  return set;
+}
+
+/**
+ * 教训保底席位：入选的几条里要是没有教训，就把余弦够强的那条教训顶上来（替换最后一名）。
+ * 语义路不可用时（无 Key）不做，免得拿字面分硬塞。
+ */
+function withLessonSeat(kept, all) {
+  const rows = kept.slice(0, RECALL_K);
+  const lessons = lessonNames();
+  if (!lessons.size || rows.some((r) => isLessonResult(r.name, lessons))) return { rows };
+  const cand = (all || []).find(
+    (r) => r && isLessonResult(r.name, lessons) && Number(r.cos || 0) >= LESSON_MIN_COS && !rows.some((x) => x.name === r.name),
+  );
+  if (!cand) return { rows };
+  if (rows.length >= RECALL_K) rows.pop();
+  rows.push(cand);
+  return { rows, seat: cand.name };
 }
 
 /** agent/pre-step：把召回块作为一条独立插件消息，插到最后一条用户消息之后。 */
@@ -4364,6 +4400,8 @@ export const __test = {
   RECALL_MARK,
   RECALL_TIMEOUT_MS,
   RECALL_MIN_COS,
+  LESSON_MIN_COS,
+  withLessonSeat,
   RECALL_MIN_BM25,
   setRecallImpl(fn) {
     recallImpl = fn;
